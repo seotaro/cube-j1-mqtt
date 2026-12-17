@@ -13,8 +13,9 @@ def test_decide_epc_tier_zero_is_tier4():
     assert mb.decide_epc_tier(cycle_number=0) == "tier4"
 
 
-def test_decide_epc_tier_1_to_4_are_tier1():
-    for i in range(1, 5):
+def test_decide_epc_tier_2_to_4_are_tier1():
+    """cycle 1 は cycle 0 で tier4 に負けた tier3 の繰り延べ (spec 055)."""
+    for i in range(2, 5):
         assert mb.decide_epc_tier(cycle_number=i) == "tier1"
 
 
@@ -29,8 +30,8 @@ def test_decide_epc_tier_10_is_tier2():
 
 def test_decide_epc_tier_60_is_tier4():
     """spec 018: 60 cycle (= 1 時間) は tier4 (定時積算電力量) 優先。
-    tier3 (係数) は cycle 120 で取得。 tier4 を取り損ねると 30 分粒度の
-    累積電力量データが欠落するため、 ほぼ静的な tier3 より優先される。"""
+    tier3 (係数) は次の cycle 61 に繰り延べる (spec 055)。 tier4 を取り損ねると
+    30 分粒度の累積電力量データが欠落するため、 ほぼ静的な tier3 より優先される。"""
     assert mb.decide_epc_tier(cycle_number=60) == "tier4"
 
 

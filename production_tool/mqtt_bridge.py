@@ -3542,17 +3542,30 @@ TIER4_EPCS = [0xEA, 0xEB]         # spec 018: 定時積算電力量 fwd/rev — 
 
 
 def decide_epc_tier(cycle_number, tier2_every=5, tier3_every=60,
-                    tier4_every=30):
+                    tier4_every=30, scale_known=True):
     """Pick which EPC tier to query for cycle *cycle_number*.
 
     spec 018: tier4 (定時積算電力量) wins over tier3 wins over tier2 when
     intervals align — losing tier4 means missing a 30-min cumulative
     energy boundary, while tier3 (coefficient/unit) is near-static and
     can wait. tier4_every <= 0 disables tier4 entirely (kill switch).
+
+    spec 055: tier3 that loses to tier4 is deferred to the next cycle.
+    With the defaults (60 / 30) every tier3 cycle is also a tier4 cycle,
+    so before this tier3 never ran and coefficient / unit stayed 1 / 1 kWh.
+    While *scale_known* is False (unit 0xE1 not yet received) tier3 wins
+    over everything: energy values are useless until the unit is known.
     """
-    if tier4_every > 0 and cycle_number % int(tier4_every) == 0:
+    if not scale_known:
+        return "tier3"
+    tier4_on = tier4_every > 0
+    if tier4_on and cycle_number % int(tier4_every) == 0:
         return "tier4"
     if cycle_number % int(tier3_every) == 0:
+        return "tier3"
+    prev = cycle_number - 1
+    if (tier4_on and prev >= 0 and prev % int(tier3_every) == 0
+            and prev % int(tier4_every) == 0):
         return "tier3"
     if cycle_number % int(tier2_every) == 0:
         return "tier2"
@@ -3817,6 +3830,27 @@ def decode_measurements(props):
             result["energy_reverse_fixed_raw"] = eb[1]
 
     return result
+
+# spec 055: keys that carry a cumulative energy value (or its timestamp).
+UNSCALED_ENERGY_KEYS = (
+    "energy_forward_kwh", "energy_reverse_kwh",
+    "energy_forward_fixed_kwh", "energy_reverse_fixed_kwh",
+    "energy_forward_fixed_ts", "energy_reverse_fixed_ts",
+)
+
+
+def drop_unscaled_energy(measurements, scale_known):
+    """spec 055: return *measurements* without cumulative energy values
+    while the unit (0xE1) is still unknown.
+
+    Publishing a value with the wrong unit and correcting it later looks
+    like a meter reset to HA's total_increasing statistics.
+    """
+    if scale_known:
+        return measurements
+    return {k: v for k, v in measurements.items()
+            if k not in UNSCALED_ENERGY_KEYS}
+
 
 def apply_energy_scale(measurements, coeff, unit_kwh):
     c = measurements.get("coefficient", coeff)
@@ -4932,6 +4966,9 @@ def main():
     tid       = 1
     coeff     = 1
     unit_kwh  = 1.0
+    # spec 055: True once 0xE1 (unit) has been received. Until then tier3
+    # is polled every cycle and cumulative energy is not published.
+    scale_known = False
     last_ping = time.time()
     # spec 009 mixed pattern: track the last normal-EPCS cycle so probe
     # mode can interleave fast probes without starving HA of power values.
@@ -5091,7 +5128,8 @@ def main():
                 # cumulative energy with meter-side timestamp).
                 tier = decide_epc_tier(
                     normal_cycle_count,
-                    tier4_every=int(cfg.get("epc_tier4_every", 30)))
+                    tier4_every=int(cfg.get("epc_tier4_every", 30)),
+                    scale_known=scale_known)
                 # spec 033: 全 cycle で tier1 EPCs を batch (= mismatch 100% backfill 対象、
                 # [[feedback-cycle-counter-reconnect-tier4]] 構造的問題解消).
                 cycle_epcs = cycle_epcs_with_tier1(tier)
@@ -5165,9 +5203,9 @@ def main():
                     _payload_r, _send_ts_r = (
                         diag_state.pending_rescued_frames.popleft())
                     try:
-                        _m_r = apply_energy_scale(
+                        _m_r = drop_unscaled_energy(apply_energy_scale(
                             decode_measurements(parse_el_response(_payload_r)),
-                            coeff, unit_kwh)
+                            coeff, unit_kwh), scale_known)
                         publish_late_frame(mqtt, device_id, _m_r,
                                            _send_ts_r, cfg, diag_state)
                     except Exception as e:
@@ -5184,6 +5222,11 @@ def main():
                         coeff = m["coefficient"]
                     if "unit_kwh" in m:
                         unit_kwh = m["unit_kwh"]
+                        if not scale_known:
+                            log("energy scale: coefficient={} unit_kwh={}"
+                                .format(coeff, unit_kwh))
+                        scale_known = True
+                    m = drop_unscaled_energy(m, scale_known)
                     if kind == "normal":
                         # Probe responses (0x80 only) carry no power values;
                         # publish only on real measurement cycles.
