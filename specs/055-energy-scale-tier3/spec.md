@@ -2,7 +2,7 @@
 
 **Feature Branch**: `055-energy-scale-tier3`
 **Created**: 2026-12-17
-**Status**: Implemented (実機 verify 待ち)
+**Status**: Implemented (実機 verify 済み)
 **Input**: 2026-12-17、 HA OS の Mosquitto へ移行した直後、 HA の `Cumulative Energy Fwd` が 286,8xx kWh と家庭用として過大で、 瞬時電力 1.2〜1.8 kW に対し 30 分で約 6 kWh 増えていた (期待値は 0.6〜0.9 kWh)。
 
 ## 原因
@@ -26,6 +26,16 @@
 - **SC-001**: bridge 起動後、 最初の成功 cycle で `energy scale:` log が出る
 - **SC-002**: `cubej/<device_id>/energy_forward` が起動前の約 1/10 (単位 0.1 kWh の場合) になり、 以後 30 分の増分が瞬時電力の積分と桁で一致する
 - **SC-003**: 起動直後〜単位取得までの間に誤スケールの積算値が 1 件も publish されない
+
+## Verify 結果 (2026-12-17)
+
+- ユニットテスト `tests/unit/test_energy_scale_tier3.py` 10 件 pass、 `tests/unit` + `tests/integration` 全 620 件 pass
+- 実機 deploy (e74d656 相当、 `ALLOW_UNCOMMITTED=1` のため version は `1.0.0+unknown`)、 07:33:32 UTC bridge 再起動:
+  - SKSCAN が 1 周目 (d=6〜11) で PAN を拾えず 60s 後に再試行、 07:38:10 `wisun_joined` (spec 055 とは無関係の既知挙動)
+  - 07:38:13 `energy scale: coefficient=1 unit_kwh=0.1` — 最初の成功 cycle で単位取得 (**SC-001 達成**)。 メーターに 0xD3 は無く係数 1
+  - 07:38:13 / 07:38:43 の poll は瞬時電力・電流のみで積算値なし (**SC-003 達成**)
+  - 07:40:44 `energy_forward_kwh: 28683.2` / `energy_reverse_kwh: 2.2` (修正前 07:31:52 は 286831.0 / 22.0) — ちょうど 1/10 (**SC-002 達成**)
+  - `mqtt_bridge.stderr.log` 生成なし
 
 ## 移行時の注意 (HA)
 
